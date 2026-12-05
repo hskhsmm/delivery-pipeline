@@ -99,3 +99,8 @@ JDK 21과 저장소에 포함된 Gradle Wrapper를 사용합니다. 아래 명�
 [아키텍처와 설계 결정](docs/architecture.md) · [기여와 커밋 규칙](CONTRIBUTING.md)
 
 [코드로 따라가는 GitOps와 테스트 하네스](docs/gitops-walkthrough.md)
+
+## 향후 확장 계획
+
+- **인프라 프로비저닝** — Terraform으로 네트워크와 Kubernetes 클러스터를 구성하고, Argo CD를 연결해 실제 인프라에서 배포 흐름을 검증합니다.
+- **Helm 도입** — Deployment와 Service의 공통 구성을 Helm 차트로 관리합니다. 서비스별 이미지와 포트 등은 values 파일에서 지정하고, Jenkins가 배포 PR에서 이미지 digest를 갱신하면 Argo CD가 차트를 렌더링해 적용하도록 연결합니다.
