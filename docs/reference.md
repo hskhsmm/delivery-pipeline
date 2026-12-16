@@ -112,3 +112,44 @@ servicePipeline(
 GitOps PR과 커밋 제목은 `deploy: delivery-demo · shipping-ui-v2 · Jenkins #8` 형식입니다. 본문에는 이미지 digest, 전체 소스 커밋, 릴리스명, Jenkins 빌드 URL을 기록합니다. 같은 이미지의 열린 PR은 기존처럼 재사용합니다. Squash 병합 시 최종 커밋 제목을 확인하면 Argo CD 상단에서 같은 릴리스명을 볼 수 있습니다.
 
 이 값은 배포 설명용 이름입니다. 서비스 화면의 `/version`과 맞추려면 서비스 버전을 바꿀 때 `releaseName`도 함께 수정합니다. 정확한 이미지 확인은 digest로 진행합니다. Deployment 이름과 Pod 라벨의 자동 변경은 이번 범위에 포함하지 않았습니다.
+
+## deploy.promote(options)
+
+이미지 발행 잡과 별도의 Jenkins 잡에서, 샌드박스에 배포된 이미지를 검증한 후 같은 digest의 운영 PR을 엽니다.
+
+`image`와 `sourceRevision`은 발행 잡의 `published-image.json`에서 가져옵니다. `sandboxRevision`은 검증할 샌드박스 GitOps 병합 커밋의 전체 SHA입니다. 운영 대상 경로와 자격 증명 ID는 검증 잡 설정에 둡니다.
+
+```groovy
+deploy.promote(
+    serviceName: 'delivery-demo',
+    agentLabel: 'kubectl',
+    releaseName: 'shipping-ui-v2',
+    image: params.IMAGE,
+    sourceRevision: params.SOURCE_REVISION,
+    sandboxRevision: params.SANDBOX_REVISION,
+    sandbox: [
+        context: 'kind-delivery-sandbox',
+        application: 'delivery-demo',
+        namespace: 'delivery-demo',
+        path: 'apps/delivery-demo',
+        kubeconfigCredentialsId: 'delivery-sandbox-kubeconfig'
+    ],
+    gitOps: [
+        repository: 'hskhsmm/delivery-pipeline-gitops',
+        manifest: 'apps/delivery-demo-prod/deployment.yaml',
+        credentialsId: 'delivery-gitops-publisher'
+    ],
+    smokeTest: '''
+        [ "$(curl -fsS --max-time 5 "$DELIVERY_SANDBOX_URL/health")" = ok ]
+        quote=$(curl -fsS --max-time 5 \
+            "$DELIVERY_SANDBOX_URL/shipping-quote?subtotal=35000&delivery=express")
+        printf '%s\n' "$quote" | jq -e '.shippingFee == 5000 and .total == 40000'
+    '''
+)
+```
+
+검증 에이전트에는 `kubectl`, `jq`, Git, `gh`와 스모크 테스트에 필요한 CLI를 설치합니다. kubeconfig는 Jenkins **Secret file**로 등록합니다. 예시 구성에서는 그 계정에 Argo CD Application 조회와 샌드박스 Deployment, ReplicaSet, Pod, EndpointSlice 조회 및 샌드박스 Pod 포트 포워딩 권한이 필요합니다. 검증 잡의 Jenkinsfile에서 검토한 스모크 테스트를 전달합니다.
+
+Application은 대상 클러스터에 있으며, 검증할 GitOps 커밋과 경로에 대해 `Synced`·`Healthy`여야 합니다. 공유 라이브러리는 롤아웃 완료와 Service의 Ready Pod가 기대한 이미지인지 확인한 뒤 그중 한 Pod의 포트를 임시 localhost 주소로 연결합니다. `smokeTest`는 `DELIVERY_SANDBOX_URL`을 사용하고, 실패 시 0이 아닌 코드로 종료합니다. `sandbox.argocdNamespace`의 기본값은 `argocd`, `sandbox.podPort`의 기본값은 `8080`입니다.
+
+스모크 테스트 뒤에도 같은 릴리스가 실행 중인지 다시 확인합니다. 모든 검증이 통과하면 `sandbox-verification.json`을 보관하고, 기존 GitOps PR 로직을 사용해 운영 매니페스트의 이미지 참조를 갱신합니다. PR 본문에는 샌드박스 GitOps 커밋과 검증 잡 URL이 남습니다.
