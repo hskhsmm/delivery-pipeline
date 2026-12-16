@@ -103,6 +103,7 @@ class PipelineHarness {
             libraryResource: { String path -> new File("resources/${path}").text },
             usernamePassword: { Map options -> options },
             string: { Map options -> options },
+            file: { Map options -> options },
             withCredentials: { List bindings, Closure body ->
                 events << [type: 'withCredentials', bindings: bindings]
                 body.call()
