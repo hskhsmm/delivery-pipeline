@@ -72,6 +72,13 @@ if ! github_git push origin "HEAD:refs/heads/$branch"; then
         fail 'Existing GitOps branch contains a different change'
 fi
 
+verification=''
+if [ -n "${DELIVERY_GITOPS_SANDBOX_REVISION:-}" ]; then
+    verification="
+
+Sandbox GitOps revision: $DELIVERY_GITOPS_SANDBOX_REVISION"
+fi
+
 if ! gh api --method POST "repos/$DELIVERY_GITOPS_REPO/pulls" -f base=main -f "head=$branch" \
     -f "title=$title" \
     -f "body=Image: $DELIVERY_GITOPS_IMAGE
@@ -80,7 +87,7 @@ Source revision: $DELIVERY_GITOPS_REVISION
 
 Release: $release
 
-Jenkins build: ${DELIVERY_BUILD_URL:-not available}" --jq .html_url; then
+Jenkins build: ${DELIVERY_BUILD_URL:-not available}$verification" --jq .html_url; then
     existing=$(existing_pr)
     [ -n "$existing" ] || fail 'Could not create GitOps pull request'
     use_existing "$existing"

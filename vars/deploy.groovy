@@ -124,7 +124,88 @@ private boolean isMainBuild(String branch) {
         branch in ['main', 'origin/main', 'refs/heads/main', 'refs/remotes/origin/main']
 }
 
-private void updateGitOps(Map config, String image, String revision) {
+/** 검증 잡에서 이미 발행한 이미지를 샌드박스에서 확인하고 운영 배포 PR을 연다. */
+def promote(Map options) {
+    knownKeys(options, ['serviceName', 'agentLabel', 'releaseName', 'image', 'sourceRevision',
+        'sandboxRevision', 'sandbox', 'gitOps', 'smokeTest'])
+    String revision = text(options, 'sourceRevision', null)
+    Map config = serviceConfig([
+        serviceName: text(options, 'serviceName', null),
+        agentLabel: text(options, 'agentLabel', 'java'),
+        releaseName: text(options, 'releaseName', revision.take(7))
+    ], null, gitOpsConfig(options.gitOps))
+
+    String image = text(options, 'image', null)
+    if (!(image ==~ /docker[.]io\/[a-z0-9]+(?:[._-][a-z0-9]+)*\/[a-z0-9]+(?:[._-][a-z0-9]+)*@sha256:[a-f0-9]{64}/)) {
+        error('Promotion requires the published Docker Hub image reference with a digest')
+    }
+    String sandboxRevision = text(options, 'sandboxRevision', null)
+    if (!(revision ==~ /[a-f0-9]{40}/) || !(sandboxRevision ==~ /[a-f0-9]{40}/)) {
+        error('Promotion requires full source and sandbox GitOps commit SHAs')
+    }
+    if (!(options.sandbox instanceof Map)) {
+        error('sandbox must be a mapping')
+    }
+    Map sandbox = options.sandbox
+    knownKeys(sandbox, ['context', 'argocdNamespace', 'application', 'namespace', 'path',
+        'kubeconfigCredentialsId', 'podPort'])
+    String context = text(sandbox, 'context', null)
+    String argocdNamespace = text(sandbox, 'argocdNamespace', 'argocd')
+    String application = text(sandbox, 'application', null)
+    String namespace = text(sandbox, 'namespace', null)
+    String path = text(sandbox, 'path', null)
+    String kubeconfigId = text(sandbox, 'kubeconfigCredentialsId', null)
+    String smokeTest = text(options, 'smokeTest', null)
+    checkRelativePath(path, 'sandbox.path')
+    if (config.gitOps.manifest.startsWith(path + '/')) {
+        error('Promotion must target a manifest outside the sandbox source path')
+    }
+    Object podPort = sandbox.containsKey('podPort') ? sandbox.podPort : 8080
+    if (!(podPort instanceof Integer) || podPort < 1 || podPort > 65535) {
+        error('sandbox.podPort must be an integer from 1 to 65535')
+    }
+
+    node(config.agentLabel) {
+        stage('Verify Sandbox') {
+            timeout(time: 5, unit: 'MINUTES') {
+                String script = libraryResource('dev/delivery/verify-sandbox.sh')
+                withCredentials([file(credentialsId: kubeconfigId, variable: 'KUBECONFIG')]) {
+                    dir(pwd(tmp: true) + '/delivery-sandbox-verify') {
+                        deleteDir()
+                        try {
+                            writeFile(file: 'smoke-test.sh', text: smokeTest)
+                            withEnv([
+                                'DELIVERY_SANDBOX_CONTEXT=' + context,
+                                'DELIVERY_ARGOCD_NAMESPACE=' + argocdNamespace,
+                                'DELIVERY_SANDBOX_APPLICATION=' + application,
+                                'DELIVERY_SANDBOX_NAMESPACE=' + namespace,
+                                'DELIVERY_SANDBOX_PATH=' + path,
+                                'DELIVERY_SANDBOX_REVISION=' + sandboxRevision,
+                                'DELIVERY_SERVICE=' + config.serviceName,
+                                'DELIVERY_POD_PORT=' + podPort,
+                                'DELIVERY_IMAGE=' + image
+                            ]) {
+                                sh(label: 'Verify sandbox rollout, digest and API', script: script)
+                            }
+                        } finally {
+                            deleteDir()
+                        }
+                    }
+                }
+                writeJSON(file: 'sandbox-verification.json', json: [
+                    status: 'passed', image: image, sourceRevision: revision, sandboxRevision: sandboxRevision,
+                    sandboxApplication: application, sandboxNamespace: namespace,
+                    gitOpsRepository: config.gitOps.repository, targetManifest: config.gitOps.manifest,
+                    jenkinsBuildUrl: env.BUILD_URL ?: ''
+                ], pretty: 2)
+                archiveArtifacts(artifacts: 'sandbox-verification.json', followSymlinks: false)
+            }
+        }
+        updateGitOps(config, image, revision, sandboxRevision)
+    }
+}
+
+private void updateGitOps(Map config, String image, String revision, String sandboxRevision = '') {
     stage('Open GitOps PR') {
         timeout(time: 10, unit: 'MINUTES') {
             String script = libraryResource('dev/delivery/gitops-pr.sh')
@@ -138,6 +219,7 @@ private void updateGitOps(Map config, String image, String revision) {
                         'DELIVERY_GITOPS_SERVICE=' + config.serviceName,
                         'DELIVERY_GITOPS_IMAGE=' + image,
                         'DELIVERY_GITOPS_REVISION=' + revision,
+                        'DELIVERY_GITOPS_SANDBOX_REVISION=' + sandboxRevision,
                         'DELIVERY_GITOPS_RELEASE=' + (config.releaseName ?: revision?.take(7) ?: 'unknown'),
                         'DELIVERY_BUILD_NUMBER=' + (env.BUILD_NUMBER ?: ''),
                         'DELIVERY_BUILD_URL=' + (env.BUILD_URL ?: ''),
